@@ -35,6 +35,20 @@ type Row = {id: string; name: string; unit: string; blockId: string; blockName: 
 
 const BAUD_RATES = [2400, 4800, 9600, 19200, 38400, 57600, 115200];
 
+// How many polls of history each tile keeps for its background sparkline.
+const HISTORY_LEN = 60;
+
+// A value worth plotting, or undefined for anything a sparkline can't show
+// (strings, byte blobs, dates, arrays, unavailable readings). Booleans plot as
+// 0/1, which makes digital inputs and status flags read as a square wave.
+function numericSample(v: DecodedValue | undefined): number | undefined {
+  if (v === undefined || isUnavailable(v)) return undefined;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : undefined;
+  if (typeof v === 'bigint') return Number(v);
+  if (typeof v === 'boolean') return v ? 1 : 0;
+  return undefined;
+}
+
 // Category display labels, mirroring the docs sidebar / device browser.
 const CATEGORY_LABELS: Record<string, string> = {
   'solar-inverter': 'Solar inverters',
@@ -95,6 +109,7 @@ export default function LiveDashboard({initialDeviceId}: LiveDashboardProps): Re
   const [rows, setRows] = useState<Row[]>([]);
   const [writable, setWritable] = useState<Row[]>([]);
   const [values, setValues] = useState<Map<string, DecodedValue>>(new Map());
+  const [history, setHistory] = useState<Map<string, number[]>>(new Map());
   const [pointErrors, setPointErrors] = useState<Map<string, string>>(new Map());
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
 
@@ -162,6 +177,7 @@ export default function LiveDashboard({initialDeviceId}: LiveDashboardProps): Re
     setRows([]);
     setWritable([]);
     setValues(new Map());
+    setHistory(new Map());
     setPointErrors(new Map());
     setUpdatedAt(null);
   }, [stopPolling]);
@@ -183,6 +199,20 @@ export default function LiveDashboard({initialDeviceId}: LiveDashboardProps): Re
         }
       }
       setValues(nextValues);
+      setHistory((prev) => {
+        const next = new Map(prev);
+        for (const row of rows) {
+          const sample = numericSample(nextValues.get(row.id));
+          if (sample === undefined) continue;
+          const prevSamples = next.get(row.id) ?? [];
+          const kept =
+            prevSamples.length >= HISTORY_LEN
+              ? prevSamples.slice(prevSamples.length - HISTORY_LEN + 1)
+              : prevSamples;
+          next.set(row.id, [...kept, sample]);
+        }
+        return next;
+      });
       setPointErrors(nextErrors);
       setUpdatedAt(Date.now());
       setError(null);
@@ -533,6 +563,7 @@ export default function LiveDashboard({initialDeviceId}: LiveDashboardProps): Re
                 const v = values.get(r.id);
                 return (
                   <div key={r.id} className={styles.tile}>
+                    <Sparkline samples={history.get(r.id)} />
                     <div className={styles.tileName}>{r.name}</div>
                     {err ? (
                       <div className={styles.tileError}>err</div>
@@ -560,6 +591,44 @@ export default function LiveDashboard({initialDeviceId}: LiveDashboardProps): Re
         </section>
       )}
     </div>
+  );
+}
+
+// A tile's background trend line. Deliberately silent until the value has
+// actually moved: a flat series draws nothing, so a sparkline on a tile means
+// "this one is changing" rather than decorating every static setpoint.
+function Sparkline({samples}: {samples?: number[]}): ReactNode {
+  const path = useMemo(() => {
+    if (!samples || samples.length < 2) return null;
+    let min = samples[0];
+    let max = samples[0];
+    for (const s of samples) {
+      if (s < min) min = s;
+      if (s > max) max = s;
+    }
+    if (min === max) return null;
+
+    // Fixed viewBox stretched to the tile by preserveAspectRatio="none".
+    const w = 100;
+    const h = 32;
+    const dx = w / (samples.length - 1);
+    const span = max - min;
+    const pts = samples.map((s, i) => `${(i * dx).toFixed(2)},${(h - ((s - min) / span) * h).toFixed(2)}`);
+    const line = `M${pts.join(' L')}`;
+    return {line, area: `${line} L${w},${h} L0,${h} Z`, viewBox: `0 0 ${w} ${h}`};
+  }, [samples]);
+
+  if (!path) return null;
+  return (
+    <svg
+      className={styles.spark}
+      viewBox={path.viewBox}
+      preserveAspectRatio="none"
+      aria-hidden="true"
+      focusable="false">
+      <path className={styles.sparkArea} d={path.area} />
+      <path className={styles.sparkLine} d={path.line} vectorEffect="non-scaling-stroke" />
+    </svg>
   );
 }
 

@@ -21,12 +21,18 @@ go install github.com/ModDefOrg/moddef/go/cmd/moddef@latest
 
 # …or build from a checkout:
 git clone https://github.com/ModDefOrg/moddef
-cd moddef && buf generate && go build -o moddef ./go/cmd/moddef
+cd moddef
+buf generate                                # generates go/genpb (not checked in)
+cd go && go build -o ../moddef ./cmd/moddef # the Go module lives in go/
+../moddef --help                            # check it runs
 ```
 
 `go install` puts the binary in `$(go env GOPATH)/bin`, so make sure that's on
-your `PATH`. Building from source needs [`buf`](https://buf.build) first, since
-the CLI imports generated Protobuf code.
+your `PATH`. Building from source needs [`buf`](https://buf.build) installed,
+since the CLI imports Protobuf code that `buf generate` produces (it uses buf
+remote plugins, so it needs network access). Run `go build` from the `go/`
+directory: that's where `go.mod` is, and running it from the repository root
+fails with `go: cannot find main module`.
 
 ## Commands
 
